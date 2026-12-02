@@ -27,7 +27,7 @@ if (first) {
   await client.query(schema);
   await client.end();
   console.log('Загружена схема');
-  execFileSync(process.execPath, ['scripts/seed.js'], {
+  execFileSync(process.execPath, ['scripts/reload-seed.js'], {
     stdio: 'inherit',
     env: { ...process.env, DB_HOST: 'localhost', DB_PORT: String(port), DB_NAME: database, DB_USER: user, DB_PASSWORD: password },
   });
