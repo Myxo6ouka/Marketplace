@@ -8,8 +8,12 @@ const toList = d => Array.isArray(d) ? d : (d && (d.items || d.products || d.row
 const shopOf = p => p.shop || p.seller || { id: p.shopId, name: p.shopName };
 const PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="100%" height="100%" fill="#e5e7eb"/><text x="50%" y="50%" fill="#9ca3af" font-family="Arial" font-size="22" text-anchor="middle">Нет фото</text></svg>').replace(/'/g, '%27');
 const img = (url, cls = '') => `<img class="${cls}" src="${esc(url || PLACEHOLDER)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='${PLACEHOLDER}'">`;
-const isHidden = p => p.status === 'Скрыт' || p.hidden === true;
-const STATUS_NEXT = { 'Новый': ['Подтверждён', 'Отменён'], 'Подтверждён': ['Отправлен', 'Отменён'], 'Отправлен': ['Выполнен', 'Отменён'] };
+const isHidden = p => p.status === 'hidden' || p.status === 'Скрыт' || p.hidden === true;
+// Сервер присылает статусы по-английски, на экране показываем по-русски (заглушка mock.js уже русская)
+const STATUS_LABEL = { new: 'Новый', confirmed: 'Подтверждён', shipped: 'Отправлен', completed: 'Выполнен', cancelled: 'Отменён' };
+const label = s => STATUS_LABEL[s] || s;
+const statusCode = name => Object.keys(STATUS_LABEL).find(k => STATUS_LABEL[k] === name);
+const STATUS_NEXT = { 'Новый': ['Подтверждён', 'Отменён'], 'Подтверждён': ['Отправлен', 'Отменён'], 'Отправлен': ['Выполнен'] };
 
 const appEl = $('#app');
 const state = { user: null, cartCount: 0, categories: [] };
@@ -46,7 +50,7 @@ async function loadCategories(force) {
 function renderHeader() {
   const u = state.user; const links = [];
   if (!u || u.role === 'buyer') links.push(`<a href="#/cart">Корзина${state.cartCount ? `<span class="badge">${state.cartCount}</span>` : ''}</a>`);
-  if (u && u.role === 'buyer') links.push('<a href="#/orders">Мои заказы</a>');
+  if (u && u.role === 'buyer') links.push('<a href="#/favorites">Избранное</a>', '<a href="#/orders">Мои заказы</a>');
   if (u && u.role === 'seller') links.push('<a href="#/seller">Кабинет продавца</a>');
   if (u && u.role === 'admin') links.push('<a href="#/admin">Админ-панель</a>');
   links.unshift('<a href="#/">Каталог</a>');
@@ -73,7 +77,7 @@ function parseHash() {
 }
 const routes = [
   [/^\/$/, catalogView], [/^\/product\/(\d+)$/, productView], [/^\/login$/, loginView], [/^\/register$/, registerView],
-  [/^\/cart$/, cartView], [/^\/checkout$/, checkoutView], [/^\/orders$/, ordersView], [/^\/seller$/, sellerView], [/^\/admin$/, adminView]
+  [/^\/cart$/, cartView], [/^\/checkout$/, checkoutView], [/^\/orders$/, ordersView], [/^\/favorites$/, favoritesView], [/^\/seller$/, sellerView], [/^\/admin$/, adminView]
 ];
 async function router() {
   const my = ++navId; const { path, query } = parseHash(); renderHeader(); window.scrollTo(0, 0);
@@ -164,13 +168,55 @@ function pager(q, page, pages) {
 async function productView([id], _q, stale) {
   const p = await api.get('/products/' + id); if (stale()) return;
   const s = shopOf(p);
+  const buyer = state.user?.role === 'buyer';
+  let isFav = false;
+  if (buyer) { try { isFav = toList(await api.get('/favorites')).some(f => f.productId === p.id); } catch (e) { /* избранное не критично */ } }
+  let reviews = null;
+  try { reviews = await api.get('/products/' + id + '/reviews'); } catch (e) { /* покажем сообщение ниже */ }
+  if (stale()) return;
   appEl.innerHTML = `<p><a href="#/">← В каталог</a></p><div class="product card">${img(p.imageUrl || p.image)}<div>
     <h1>${esc(p.title || p.name)}</h1><div class="price" style="font-size:1.6rem">${money(p.price)}</div>
     <p class="muted">Категория: ${esc(p.categoryName || p.category?.name || '—')}</p>
     <p>Продавец: <a href="#/?seller=${s.id}">${esc(s.name)}</a></p>
     <p>${p.stock > 0 ? `В наличии: <b>${p.stock}</b> шт.` : '<span style="color:var(--bad)">Нет в наличии</span>'}</p>
     ${p.stock > 0 ? `<div class="qty"><input id="qty" type="number" min="1" max="${p.stock}" value="1"><button class="btn" data-action="add" data-id="${p.id}" data-qty="#qty">В корзину</button></div>` : ''}
-    <h2 style="margin-top:20px">Описание</h2><p>${esc(p.description || 'Описание отсутствует')}</p></div></div>`;
+    ${buyer ? `<p><button class="btn sec" data-action="fav" data-id="${p.id}" data-on="${isFav ? 1 : 0}">${isFav ? '♥ Убрать из избранного' : '♡ В избранное'}</button></p>` : ''}
+    <h2 style="margin-top:20px">Описание</h2><p>${esc(p.description || 'Описание отсутствует')}</p></div></div>
+    ${reviewsHtml(reviews, buyer)}`;
+  const form = $('#rf');
+  if (form) form.onsubmit = async e => {
+    e.preventDefault(); const btn = form.querySelector('button'); btn.disabled = true; $('#rerr').textContent = '';
+    try {
+      await api.post('/products/' + id + '/reviews', { rating: Number(form.rating.value), comment: form.comment.value.trim() });
+      toast('Отзыв добавлен', 'ok'); router();
+    } catch (err) { $('#rerr').textContent = err.message; btn.disabled = false; }
+  };
+}
+
+/* ---------- отзывы ---------- */
+const stars = n => '★'.repeat(n) + '☆'.repeat(5 - n);
+function reviewsHtml(data, buyer) {
+  if (!data) return '<div class="card" style="margin-top:20px"><h2>Отзывы</h2><p class="muted">Не удалось загрузить отзывы</p></div>';
+  const items = data.items || [];
+  return `<div class="card" style="margin-top:20px"><h2>Отзывы${data.count ? ` · ${data.average} из 5 (${data.count})` : ''}</h2>
+    ${items.length ? items.map(r => `<p><b>${esc(r.user?.name || 'Покупатель')}</b> <span style="color:var(--warn)">${stars(r.rating)}</span><br>${esc(r.comment || '')}</p>`).join('') : '<p class="muted">Отзывов пока нет</p>'}
+    ${buyer ? `<form id="rf"><label>Оценка</label><select name="rating">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${n} ${stars(n)}</option>`).join('')}</select>
+      <label>Комментарий</label><textarea name="comment"></textarea><div class="form-err" id="rerr"></div><button class="btn">Оставить отзыв</button></form>` : ''}</div>`;
+}
+
+/* ---------- избранное ---------- */
+async function favoritesView(_, __, stale) {
+  if (!requireRole(['buyer'])) return;
+  const list = toList(await api.get('/favorites')); if (stale()) return;
+  if (!list.length) { appEl.innerHTML = '<h1>Избранное</h1>' + emptyHtml('В избранном пока ничего нет', ['#/', 'Перейти в каталог']); return; }
+  appEl.innerHTML = `<h1>Избранное</h1><div class="grid">${list.map(f => {
+    const p = f.product;
+    return `<div class="pcard">${img(p.imageUrl)}<div class="in">
+      ${f.available ? `<a class="t" href="#/product/${p.id}">${esc(p.title)}</a>` : `<span class="t">${esc(p.title)}</span>`}
+      <div class="price">${money(p.price)}</div><div class="muted">Продавец: ${esc(shopOf(p).name)}</div>
+      ${f.available && p.stock > 0 ? `<button class="btn sm" data-action="add" data-id="${p.id}">В корзину</button>` : '<span class="muted">Недоступен для заказа</span>'}
+      <button class="btn sec sm" data-action="fav" data-id="${p.id}" data-on="1">Убрать</button></div></div>`;
+  }).join('')}</div>`;
 }
 
 /* ---------- вход / регистрация ---------- */
@@ -239,14 +285,14 @@ async function checkoutView(_, __, stale) {
 }
 
 /* ---------- мои заказы ---------- */
-const statusBadge = s => `<span class="st s-${esc(s)}">${esc(s)}</span>`;
+const statusBadge = s => `<span class="st s-${esc(label(s))}">${esc(label(s))}</span>`;
 async function ordersView(_, __, stale) {
   if (!requireRole(['buyer'])) return;
   const orders = toList(await api.get('/orders')); if (stale()) return;
   if (!orders.length) { appEl.innerHTML = '<h1>Мои заказы</h1>' + emptyHtml('У вас пока нет заказов', ['#/', 'Перейти в каталог']); return; }
   appEl.innerHTML = '<h1>Мои заказы</h1>' + orders.map(o => `<div class="card group"><h2><span>Заказ №${o.id}</span><span class="muted">${dateStr(o.createdAt)}</span></h2>
     <p class="muted">Адрес: ${esc(o.address)}</p>${(o.subOrders || o.suborders || []).map(s => `<div class="tbl" style="margin-bottom:10px"><table><thead><tr><th colspan="3">Продавец: ${esc(shopOf(s).name)}</th><th>${statusBadge(s.status)}</th></tr></thead><tbody>
-    ${(s.items || []).map(i => `<tr><td>${esc(i.title || i.product?.title)}</td><td>${i.quantity} шт.</td><td>${money(i.price)}</td><td>${money(i.price * i.quantity)}</td></tr>`).join('')}</tbody></table></div>`).join('')}</div>`).join('');
+    ${(s.items || []).map(i => `<tr><td>${esc(i.title || i.productTitle || i.product?.title)}</td><td>${i.quantity} шт.</td><td>${money(i.price)}</td><td>${money(i.price * i.quantity)}</td></tr>`).join('')}</tbody></table></div>`).join('')}</div>`).join('');
 }
 
 /* ---------- вкладки ---------- */
@@ -261,10 +307,10 @@ async function sellerView(_, q, stale) {
   if (tab === 'orders') {
     const list = toList(await api.get('/seller/orders')); if (stale()) return;
     $('#tab').innerHTML = !list.length ? emptyHtml('Подзаказов пока нет') : list.map(s => `<div class="card group"><h2><span>Подзаказ №${s.id}${s.orderId ? ' (заказ №' + s.orderId + ')' : ''}</span>${statusBadge(s.status)}</h2>
-      <p class="muted">${dateStr(s.createdAt)} · Покупатель: ${esc(s.buyerName || s.buyer?.name || '—')} · Адрес: ${esc(s.address || '—')}</p>
-      <div class="tbl"><table><tbody>${(s.items || []).map(i => `<tr><td>${esc(i.title || i.product?.title)}</td><td>${i.quantity} шт.</td><td>${money(i.price)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted">${dateStr(s.createdAt)} · Покупатель: ${esc(s.buyerName || s.buyer?.name || s.order?.buyer?.name || '—')} · Адрес: ${esc(s.address || s.order?.address || '—')}</p>
+      <div class="tbl"><table><tbody>${(s.items || []).map(i => `<tr><td>${esc(i.title || i.productTitle || i.product?.title)}</td><td>${i.quantity} шт.</td><td>${money(i.price)}</td></tr>`).join('')}</tbody></table></div>
       <div class="actions" style="margin-top:10px"><b>Итого: ${money(s.total ?? (s.items || []).reduce((a, i) => a + i.price * i.quantity, 0))}</b>
-      ${(STATUS_NEXT[s.status] || []).map(n => `<button class="btn sm ${n === 'Отменён' ? 'danger' : ''}" data-action="sub-status" data-id="${s.id}" data-st="${n}">${n}</button>`).join('') || '<span class="muted">Статус финальный</span>'}</div></div>`).join('');
+      ${(STATUS_NEXT[label(s.status)] || []).map(n => `<button class="btn sm ${n === 'Отменён' ? 'danger' : ''}" data-action="sub-status" data-id="${s.id}" data-st="${n}">${n}</button>`).join('') || '<span class="muted">Статус финальный</span>'}</div></div>`).join('');
     return;
   }
   const list = toList(await api.get('/seller/products')); if (stale()) return; cache.sellerProducts = list;
@@ -287,7 +333,7 @@ async function adminView(_, q, stale) {
   if (tab === 'sellers') {
     const list = toList(await api.get('/admin/sellers')); if (stale()) return;
     $('#tab').innerHTML = !list.length ? emptyHtml('Продавцов нет') : `<div class="tbl"><table><thead><tr><th>ID</th><th>Магазин</th><th>Владелец</th><th>Email</th><th>Статус</th><th></th></tr></thead><tbody>
-      ${list.map(s => { const bl = s.blocked ?? s.isBlocked; return `<tr><td>${s.id}</td><td>${esc(s.shopName || s.name)}</td><td>${esc(s.ownerName || '')}</td><td>${esc(s.email || '')}</td>
+      ${list.map(s => { const bl = s.blocked ?? s.isBlocked; return `<tr><td>${s.id}</td><td>${esc(s.shopName || s.name)}</td><td>${esc(s.ownerName || s.owner?.name || '')}</td><td>${esc(s.email || s.owner?.email || '')}</td>
       <td><span class="st ${bl ? 'blocked' : 's-Активен'}">${bl ? 'Заблокирован' : 'Активен'}</span></td>
       <td><button class="btn sm ${bl ? 'sec' : 'danger'}" data-action="seller-block" data-id="${s.id}" data-b="${bl ? 0 : 1}">${bl ? 'Разблокировать' : 'Заблокировать'}</button></td></tr>`; }).join('')}</tbody></table></div>`;
   } else if (tab === 'products') {
@@ -337,6 +383,11 @@ const actions = {
     await api.post('/cart/items', { productId: Number(d.id), quantity: qty }); toast('Добавлено в корзину', 'ok'); refreshCartCount();
   },
   async qty(d) { if (Number(d.q) < 1) return; await api.patch('/cart/items/' + d.id, { quantity: Number(d.q) }); router(); },
+  async fav(d) {
+    if (d.on === '1') { await api.del('/favorites/' + d.id); toast('Убрано из избранного', 'ok'); }
+    else { await api.post('/favorites', { productId: Number(d.id) }); toast('Добавлено в избранное', 'ok'); }
+    router();
+  },
   async 'cart-del'(d) { await api.del('/cart/items/' + d.id); router(); },
   'prod-new'() { openForm('Новый товар', productFields(), {}, async v => { await api.post('/seller/products', prodBody(v)); toast('Товар добавлен', 'ok'); router(); }); },
   'prod-edit'(d) {
@@ -344,7 +395,7 @@ const actions = {
     openForm('Редактирование товара', productFields(), { ...p, categoryId: p.categoryId ?? p.category?.id }, async v => { await api.put('/seller/products/' + d.id, prodBody(v)); toast('Сохранено', 'ok'); router(); });
   },
   async 'prod-del'(d) { if (!confirm('Удалить товар?')) return; await api.del('/seller/products/' + d.id); toast('Товар удалён', 'ok'); router(); },
-  async 'sub-status'(d) { if (d.st === 'Отменён' && !confirm('Отменить подзаказ?')) return; await api.patch('/seller/orders/' + d.id + '/status', { status: d.st }); toast('Статус: ' + d.st, 'ok'); router(); },
+  async 'sub-status'(d) { if (d.st === 'Отменён' && !confirm('Отменить подзаказ?')) return; await api.patch('/seller/orders/' + d.id + '/status', { status: api.useMock ? d.st : statusCode(d.st) }); toast('Статус: ' + d.st, 'ok'); router(); },
   async 'seller-block'(d) { await api.patch('/admin/sellers/' + d.id + '/block', { blocked: d.b === '1' }); toast(d.b === '1' ? 'Продавец заблокирован' : 'Продавец разблокирован', 'ok'); router(); },
   async 'prod-hide'(d) { await api.patch('/admin/products/' + d.id + '/hide', { hidden: d.h === '1' }); toast(d.h === '1' ? 'Товар скрыт' : 'Товар показан', 'ok'); router(); },
   'cat-new'() { catForm('Новая категория', {}, v => api.post('/admin/categories', catBody(v))); },

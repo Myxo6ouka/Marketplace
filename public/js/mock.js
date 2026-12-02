@@ -3,7 +3,7 @@
 // Включить: открыть сайт с ?mock=1 ; выключить: ?mock=0
 (function () {
   const q = new URLSearchParams(location.search);
-  if (!localStorage.getItem('mock')) localStorage.setItem('mock', '1');
+  if (!localStorage.getItem('mock')) localStorage.setItem('mock', '0');
   if (q.has('mock')) localStorage.setItem('mock', q.get('mock') === '1' ? '1' : '0');
   const KEY = 'mockdb_v2';
   const err = (status, message) => Object.assign(new Error(message), { status });
