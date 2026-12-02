@@ -13,7 +13,10 @@ const orderInclude = [
   {
     model: SubOrder,
     as: 'subOrders',
-    include: [{ model: OrderItem, as: 'items' }],
+    include: [
+      { model: OrderItem, as: 'items' },
+      { model: Shop, as: 'shop', attributes: ['id', 'name'] },
+    ],
   },
 ];
 
