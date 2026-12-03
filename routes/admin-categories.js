@@ -2,13 +2,13 @@
 const express = require('express');
 const { ForeignKeyConstraintError, UniqueConstraintError } = require('sequelize');
 const { Category, Product } = require('../models');
-const { authRequired, requireRole } = require('../middleware/auth');
-const { buildTree, descendantIds } = require('../utils/categoryTree');
+const { authRequired } = require('../middleware/auth');
+const { requireRole } = require('../middleware/role');
+const { buildTree, descendantIds } = require('./categoryTree');
 
 const router = express.Router();
 router.use(authRequired, requireRole('admin'));
-
-const toId = (v) => (/^\d+$/.test(String(v)) ? Number(v) : null);
+const toId = (v) => (/^\\d+$/.test(String(v)) ? Number(v) : null);
 
 function parseName(body) {
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -29,12 +29,11 @@ router.get('/', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// POST /api/admin/categories  { name, parentId? }
+// POST /api/admin/categories { name, parentId? }
 router.post('/', async (req, res, next) => {
   try {
     const name = parseName(req.body);
     if (!name) return res.status(400).json({ error: 'name: обязателен, до 100 символов' });
-
     let parentId = null;
     const rawParent = req.body.parentId ?? req.body.parent_id;
     if (rawParent !== undefined && rawParent !== null) {
@@ -53,13 +52,12 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-// PUT /api/admin/categories/:id  { name?, parentId? }
+// PUT /api/admin/categories/:id { name?, parentId? }
 router.put('/:id', async (req, res, next) => {
   try {
     const id = toId(req.params.id);
     const category = id ? await Category.findByPk(id) : null;
     if (!category) return res.status(404).json({ error: 'Категория не найдена' });
-
     const data = {};
     if (req.body.name !== undefined) {
       const name = parseName(req.body);
@@ -82,7 +80,6 @@ router.put('/:id', async (req, res, next) => {
       }
     }
     if (!Object.keys(data).length) return res.status(400).json({ error: 'Нечего обновлять' });
-
     const name = data.name ?? category.name;
     const parentId = data.parentId !== undefined ? data.parentId : category.parentId;
     if (await nameTaken(name, parentId, id)) {
@@ -96,20 +93,18 @@ router.put('/:id', async (req, res, next) => {
   }
 });
 
-// DELETE /api/admin/categories/:id — 409, если есть товары или подкатегории (ON DELETE RESTRICT)
+// DELETE /api/admin/categories/:id — 409, если есть товары или подкатегории
 router.delete('/:id', async (req, res, next) => {
   try {
     const id = toId(req.params.id);
     const category = id ? await Category.findByPk(id) : null;
     if (!category) return res.status(404).json({ error: 'Категория не найдена' });
-
     const [products, children] = await Promise.all([
       Product.count({ where: { categoryId: id } }),
       Category.count({ where: { parentId: id } }),
     ]);
     if (products > 0) return res.status(409).json({ error: 'В категории есть товары', products });
     if (children > 0) return res.status(409).json({ error: 'У категории есть подкатегории', children });
-
     await category.destroy();
     res.status(204).end();
   } catch (e) {

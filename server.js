@@ -53,7 +53,7 @@ if (models) {
   // Администратор
   // Категории (routes/admin-categories.js от роли B): путь монтирования смотри в комментарии
   // «Монтировать:» в начале файла и раскомментируй, поставив ПЕРЕД moderation:
-  // app.use('/api/admin/categories', require('./routes/admin-categories'));
+  app.use('/api/admin/categories', require('./routes/admin-categories'));
   app.use('/api/admin', require('./routes/moderation'));
 }
 
