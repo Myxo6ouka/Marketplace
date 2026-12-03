@@ -2,7 +2,15 @@
 /* ---------- утилиты ---------- */
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const money = n => new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'BYN' }).format(Number(n) || 0);
+const money = n => `
+  <span class="money">
+    ${new Intl.NumberFormat('ru-RU', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    }).format(Number(n) || 0)}
+    <img src="/img/byn-ico.svg" alt="BYN">
+  </span>
+`;
 const dateStr = d => d ? new Date(d).toLocaleString('ru-RU') : '';
 const toList = d => Array.isArray(d) ? d : (d && (d.items || d.products || d.rows || d.orders)) || [];
 const shopOf = p => p.shop || p.seller || { id: p.shopId, name: p.shopName };
@@ -220,28 +228,85 @@ async function favoritesView(_, __, stale) {
 }
 
 /* ---------- вход / регистрация ---------- */
+
 function authForm(reg) {
   return `<div class="auth card"><h1>${reg ? 'Регистрация' : 'Вход'}</h1>
   ${api.useMock ? '<div class="hint">Режим заглушки. Тест: buyer@test.ru / seller1@test.ru / admin@test.ru, пароль 123456</div>' : ''}
   <form id="af">${reg ? `<div class="seg"><label><input type="radio" name="role" value="buyer" checked> Покупатель</label><label><input type="radio" name="role" value="seller"> Продавец</label></div>
     <label>Имя</label><input name="name" required>` : ''}
     <label>Email</label><input name="email" type="email" required>
-    <label>Пароль</label><input name="password" type="password" required minlength="6">
+    <label>Пароль</label>
+    <div class="password-wrap">
+      <input name="password" type="password" required minlength="6" autocomplete="current-password">
+      <button class="password-toggle" type="button" aria-label="Показать пароль" aria-pressed="false" data-password-toggle>
+        <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/>
+          <path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.1 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7c1.1 0 2.1-.2 3-.5"/>
+        </svg>
+      </button>
+    </div>
     ${reg ? '<div id="shopWrap" hidden><label>Название магазина</label><input name="shopName"></div>' : ''}
     <div class="form-err" id="ferr"></div><button class="btn" style="width:100%;margin-top:8px">${reg ? 'Создать аккаунт' : 'Войти'}</button></form>
   <p class="muted">${reg ? 'Уже есть аккаунт? <a href="#/login">Войти</a>' : 'Нет аккаунта? <a href="#/register">Регистрация</a>'}</p></div>`;
 }
+
 function bindAuth(reg) {
   const f = $('#af');
-  if (reg) f.addEventListener('change', () => { const sel = f.role.value === 'seller'; $('#shopWrap').hidden = !sel; f.shopName.required = sel; });
+
+  // Переключение видимости пароля
+  const passwordInput = f.querySelector('[name="password"]');
+  const passwordToggle = f.querySelector('[data-password-toggle]');
+
+  passwordToggle.addEventListener('click', () => {
+    const visible = passwordInput.type === 'password';
+
+    passwordInput.type = visible ? 'text' : 'password';
+    passwordToggle.setAttribute(
+      'aria-label',
+      visible ? 'Скрыть пароль' : 'Показать пароль'
+    );
+    passwordToggle.setAttribute('aria-pressed', String(visible));
+  });
+
+  if (reg) {
+    f.addEventListener('change', () => {
+      const sel = f.role.value === 'seller';
+      $('#shopWrap').hidden = !sel;
+      f.shopName.required = sel;
+    });
+  }
+
   f.onsubmit = async e => {
-    e.preventDefault(); const b = Object.fromEntries(new FormData(f)); const btn = f.querySelector('button'); btn.disabled = true; $('#ferr').textContent = '';
-    if (reg && b.role === 'seller' && !String(b.shopName || '').trim()) { $('#ferr').textContent = 'Укажите название магазина'; btn.disabled = false; return; }
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(f));
+    const btn = f.querySelector('button[type="submit"], button:not([type])');
+    btn.disabled = true;
+    $('#ferr').textContent = '';
+
+    if (reg && b.role === 'seller' && !String(b.shopName || '').trim()) {
+      $('#ferr').textContent = 'Укажите название магазина';
+      btn.disabled = false;
+      return;
+    }
+
     try {
       const r = await api.post(reg ? '/register' : '/login', b);
-      api.token = r.token; state.user = r.user || await api.get('/me'); localStorage.setItem('role', state.user.role); await refreshCartCount();
-      const to = { seller: '#/seller', admin: '#/admin' }[state.user.role] || '#/'; location.hash = to; renderHeader();
-    } catch (err) { $('#ferr').textContent = err.message; btn.disabled = false; }
+      api.token = r.token;
+      state.user = r.user || await api.get('/me');
+      localStorage.setItem('role', state.user.role);
+      await refreshCartCount();
+
+      const to = { seller: '#/seller', admin: '#/admin' }[state.user.role] || '#/';
+      location.hash = to;
+      renderHeader();
+    } catch (err) {
+      $('#ferr').textContent = err.message;
+      btn.disabled = false;
+    }
   };
 }
 async function loginView() { appEl.innerHTML = authForm(false); bindAuth(false); }
