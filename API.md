@@ -1,84 +1,152 @@
-# API-контракт Marketplace
+# API Marketplace
 
-База: `http://localhost:3000/api`. Все запросы и ответы в JSON.
+Базовый адрес: `http://localhost:3000/api`. Формат обмена — JSON.
 
-- Успех: `{ "data": ... }`. Ошибка: `{ "error": "текст" }`.
-- Коды: 400 (неверные данные), 401 (нет или неверный токен), 403 (нет прав), 404 (не найдено), 409 (конфликт: дубль, нехватка остатка).
-- Защищённые маршруты: заголовок `Authorization: Bearer <JWT>`. Роль берётся из токена: `buyer`, `seller`, `admin`.
-- Статусы подзаказа: `new` (Новый), `confirmed` (Подтверждён), `shipped` (Отправлен), `completed` (Выполнен), `cancelled` (Отменён).
-- Деньги (`price`, `total`) отдаются числом, например `999.99`. Поля в camelCase.
+## Общие правила
 
-## Авторизация (A)
+- Для защищённых маршрутов передавайте `Authorization: Bearer <JWT>`.
+- Роли: `buyer`, `seller`, `admin`.
+- В большинстве маршрутов успешный ответ обёрнут в `{ "data": ... }`; отдельные роуты возвращают объект/массив напрямую. Ориентируйтесь на формат, указанный для конкретного маршрута.
+- Ошибка обычно имеет формат `{ "error": "..." }`.
+- Основные HTTP-коды: `400` — неверные данные, `401` — нет/неверный токен, `403` — недостаточно прав, `404` — объект не найден, `409` — конфликт состояния/ограничение целостности.
+- Денежные значения возвращаются числами. Имена полей преимущественно в camelCase.
 
-| Метод и путь | Доступ | Тело | Ответ `data` |
+## Служебный маршрут
+
+| Метод и путь | Доступ | Ответ |
+|---|---|---|
+| `GET /health` | все | `{ data: { status: "ok", db: boolean } }` |
+
+## Авторизация
+
+| Метод и путь | Доступ | Тело | Успешный ответ |
 |---|---|---|---|
-| `POST /register` | все | `{ email, password, name, role: "buyer"\|"seller", shopName? }` (`shopName` обязателен для seller) | 201 `{ token, user }` |
+| `POST /register` | все | `{ email, password, name, role: "buyer" или "seller", shopName? }` | `201`, `{ token, user }` |
 | `POST /login` | все | `{ email, password }` | `{ token, user }` |
-| `GET /me` | любой вошедший | | `user` |
+| `GET /me` | любой авторизованный | — | данные текущего пользователя |
 
-`user`: `{ id, email, name, role, shop: { id, name, isBlocked } | null }`. Ошибки регистрации: 400 (неверные данные), 409 (email занят). Логин: 401 «Неверный email или пароль».
+Для регистрации продавца требуется `shopName`. Пользователь содержит `id`, `email`, `name`, `role` и `shop` (объект магазина либо `null`).
 
-## Каталог (B), открыт всем
+## Каталог и продавцы
 
-| Метод и путь | Ответ `data` |
+Маршруты доступны без авторизации.
+
+| Метод и путь | Ответ |
 |---|---|
-| `GET /products?q=&category=&seller=&minPrice=&maxPrice=&sort=&page=` | `{ items: [product], page, pages, total }` |
-| `GET /products/:id` | `product` |
-| `GET /categories` | дерево: `[{ id, name, children: [...] }]` |
-| `GET /sellers/:id` | `{ id, name, description }` |
+| `GET /products?q=&category=&seller=&minPrice=&maxPrice=&sort=&page=` | `{ items, page, pages, total }` |
+| `GET /products/:id` | карточка товара |
+| `GET /categories` | дерево категорий |
+| `GET /sellers` | список незаблокированных магазинов |
+| `GET /sellers/:id` | магазин по ID |
 
-`sort`: `price_asc`, `price_desc`, `new`. `page` с 1. В каталоге только `active` товары из незаблокированных магазинов.
+Параметры каталога: `q` — поиск; `category`, `seller`, `minPrice`, `maxPrice` — фильтры; `sort` — `price_asc`, `price_desc` или `new`; `page` начинается с 1. В публичном каталоге отображаются активные товары незаблокированных магазинов.
 
-`product`: `{ id, title, description, price, stock, imageUrl, category: { id, name }, seller: { id, name } }`.
+Объект продавца в публичном списке: `{ id, name, shopName }`.
 
-## Корзина (B), роль buyer
+## Отзывы
 
-| Метод и путь | Тело | Ответ `data` |
+| Метод и путь | Доступ | Тело | Ответ |
+|---|---|---|---|
+| `GET /products/:id/reviews` | все | — | `{ data: { items, count, average } }` |
+| `POST /products/:id/reviews` | авторизованный покупатель | `{ rating: 1..5, comment? }` | созданный отзыв |
+
+Для отправки отзыва покупатель должен выполнить заказ, содержащий этот товар. Повторный отзыв на тот же товар ограничен правилами маршрута. В публичном ответе отзыва присутствуют данные автора (ID и имя); `average` — средняя оценка или `null`, если отзывов нет.
+
+## Избранное
+
+Только роль `buyer`.
+
+| Метод и путь | Тело | Ответ |
 |---|---|---|
-| `GET /cart` | | `{ groups: [{ seller: { id, name }, items: [{ id, product, quantity }], subtotal }], total }` |
-| `POST /cart/items` | `{ productId, quantity }` | обновлённая корзина (повтор увеличивает количество) |
+| `GET /favorites` | — | список избранного |
+| `POST /favorites` | `{ productId }` | созданная запись/результат добавления |
+| `DELETE /favorites/:productId` | — | удаление записи |
+
+Элемент списка содержит `id`, `productId`, `addedAt`, `product` и `available`. Недоступный/скрытый товар или товар заблокированного магазина не может быть добавлен в избранное.
+
+## Корзина
+
+Только роль `buyer`.
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `GET /cart` | — | корзина, сгруппированная по продавцам |
+| `POST /cart/items` | `{ productId, quantity }` | обновлённая корзина |
 | `PATCH /cart/items/:id` | `{ quantity }` | обновлённая корзина |
-| `DELETE /cart/items/:id` | | обновлённая корзина |
+| `DELETE /cart/items/:id` | — | обновлённая корзина |
 
-Ошибки: 409, если скрыт товар или нет остатка.
+Повторное добавление товара увеличивает количество. Для скрытого товара или недостаточного остатка возможен `409`.
 
-## Заказы покупателя (A), роль buyer
+## Заказы покупателя
 
-| Метод и путь | Тело | Ответ `data` |
+Только роль `buyer`.
+
+| Метод и путь | Тело | Ответ |
 |---|---|---|
-| `POST /orders` | `{ address, paymentMethod? }` (по умолчанию `cash_on_delivery`) | 201 `order` |
-| `GET /orders` | | `[order]`, новые сверху |
-| `GET /orders/:id` | | `order` (чужой заказ: 404) |
+| `POST /orders` | `{ address, paymentMethod? }` | `201`, созданный заказ |
+| `GET /orders` | — | список заказов покупателя |
+| `GET /orders/:id` | — | заказ покупателя |
 
-`order`: `{ id, address, paymentMethod, createdAt, subOrders: [{ id, shop: { id, name }, status, total, items: [{ productId, title, quantity, price }] }] }`.
+По умолчанию `paymentMethod` — `cash_on_delivery`. Один заказ может включать подзаказы для нескольких магазинов. В подзаказе есть `shop`, `status`, `total` и `items`. Цена и название товара фиксируются в позиции заказа на момент оформления. Пустая корзина даёт `400`, нехватка остатка или недоступный товар — `409`; заказ в таком случае не создаётся.
 
-`POST /orders`: 400 при пустой корзине, 409 при нехватке остатка или скрытом товаре (в этом случае ничего не создаётся). Цена фиксируется на момент заказа.
+Статусы подзаказа: `new`, `confirmed`, `shipped`, `completed`, `cancelled`. Допустимый обычный путь: `new → confirmed → shipped → completed`; отмена разрешена из `new` и `confirmed`.
 
 ## Кабинет продавца
 
-| Метод и путь | Исполнитель | Тело | Ответ `data` |
-|---|---|---|---|
-| `GET /seller/products` | B | | `[product]` (только свои, включая скрытые) |
-| `POST /seller/products` | B | `{ title, description?, price, stock, categoryId, imageUrl? }` | 201 `product` |
-| `PUT /seller/products/:id` | B | те же поля | `product` |
-| `DELETE /seller/products/:id` | B | | `{ id }` |
-| `GET /seller/orders` | A | | `[subOrder]`, только своего магазина |
-| `PATCH /seller/orders/:id/status` | A | `{ status }` | `subOrder` |
+Только роль `seller`.
 
-Чужой товар или подзаказ: 403. `subOrder`: `{ id, orderId, status, total, address, buyer: { id, name }, items: [...] }`.
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `GET /seller/products` | — | товары своего магазина, включая скрытые |
+| `POST /seller/products` | `{ title, description?, price, stock, categoryId, imageUrl? }` | `201`, созданный товар |
+| `PUT /seller/products/:id` | поля товара | обновлённый товар |
+| `DELETE /seller/products/:id` | — | результат удаления |
+| `GET /seller/orders` | — | подзаказы своего магазина |
+| `PATCH /seller/orders/:id/status` | `{ status }` | обновлённый подзаказ |
 
-Переходы статуса: `new → confirmed → shipped → completed`; `cancelled` возможен из `new` и `confirmed`. Другие переходы: 409.
+Попытка изменить чужой товар или подзаказ отклоняется с `403`.
 
-## Админ, роль admin (остальным 403)
+## Администрирование
 
-| Метод и путь | Исполнитель | Тело | Ответ `data` |
-|---|---|---|---|
-| `GET /admin/sellers` | A | | `[{ id, name, ownerEmail, isBlocked }]` |
-| `PATCH /admin/sellers/:id/block` | A | `{ blocked: true\|false }` | `{ id, isBlocked }` |
-| `PATCH /admin/products/:id/hide` | A | `{ hidden: true\|false }` | `{ id, status }` |
-| `GET/POST/PUT/DELETE /admin/categories` | B | `{ name, parentId? }` | категория; удаление категории с товарами: 409 |
+Только роль `admin`.
 
-## Should (если успеем)
+### Магазины и товары
 
-- `POST /products/:id/reviews` (A): `{ rating: 1..5, comment? }`, только покупатель с выполненным подзаказом с этим товаром, один отзыв на товар. `GET /products/:id/reviews`: список и средний рейтинг.
-- `GET /favorites`, `POST /favorites` `{ productId }`, `DELETE /favorites/:productId` (B).
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `GET /admin/sellers` | — | список магазинов |
+| `PATCH /admin/sellers/:id/block` | `{ blocked: true или false }` | `{ id, isBlocked }` |
+| `PATCH /admin/products/:id/hide` | `{ hidden: true или false }` | `{ id, status }` |
+
+Элемент `GET /admin/sellers` имеет формат:
+
+```json
+{
+  "id": 1,
+  "name": "Название магазина",
+  "isBlocked": false,
+  "owner": {
+    "id": 2,
+    "name": "Имя владельца",
+    "email": "owner@example.test"
+  },
+  "productsCount": 10
+}
+```
+
+`id` — ID магазина. `productsCount` — количество товаров магазина.
+
+### Категории
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `GET /admin/categories` | — | дерево категорий |
+| `POST /admin/categories` | `{ name, parentId? }` | `201`, созданная категория |
+| `PUT /admin/categories/:id` | `{ name?, parentId? }` | обновлённая категория |
+| `DELETE /admin/categories/:id` | — | `204` без тела |
+
+`parentId: null` переносит категорию на верхний уровень. Нельзя создать цикл в дереве или дублировать имя на одном уровне. Удаление категории, в которой есть товары или подкатегории, отклоняется с `409`.
+
+## Демо-данные
+
+Тестовые учётные записи и пароль перечислены в [README.md](./README.md). Используйте их только в локальной среде разработки.
