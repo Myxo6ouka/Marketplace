@@ -8,7 +8,7 @@ const { buildTree, descendantIds } = require('./categoryTree');
 
 const router = express.Router();
 router.use(authRequired, requireRole('admin'));
-const toId = (v) => (/^\\d+$/.test(String(v)) ? Number(v) : null);
+const toId = (v) => (/^\d+$/.test(String(v)) ? Number(v) : null);
 
 function parseName(body) {
   const name = typeof body.name === 'string' ? body.name.trim() : '';
