@@ -115,8 +115,15 @@ function link(q, patch) {
   Object.entries(n).forEach(([k, v]) => { if (v !== '' && v != null) p.set(k, v); });
   const s = p.toString(); return '#/' + (s ? '?' + s : '');
 }
+// выбрана эта категория или одна из её подкатегорий
+function isOpen(c, id) {
+  return String(c.id) === String(id) || (c.children || []).some(ch => isOpen(ch, id));
+}
 function treeHtml(nodes, q) {
-  return `<ul>${nodes.map(c => `<li><a href="${link(q, { category: c.id, page: '' })}" class="${String(q.category) === String(c.id) ? 'active' : ''}">${esc(c.name)}</a>${c.children && c.children.length ? treeHtml(c.children, q) : ''}</li>`).join('')}</ul>`;
+  return `<ul>${nodes.map(c => {
+    const kids = c.children && c.children.length; const open = kids && isOpen(c, q.category);
+    return `<li><a href="${link(q, { category: c.id, page: '' })}" class="${String(q.category) === String(c.id) ? 'active' : ''}">${esc(c.name)}${kids ? (open ? ' ▾' : ' ▸') : ''}</a>${open ? treeHtml(c.children, q) : ''}</li>`;
+  }).join('')}</ul>`;
 }
 async function catalogView(_, q, stale) {
   await loadCategories(); if (stale()) return;
@@ -125,7 +132,7 @@ async function catalogView(_, q, stale) {
     <h3>Цена, BYN</h3><div class="row2"><input name="minPrice" type="number" min="0" placeholder="от" value="${esc(q.minPrice)}"><input name="maxPrice" type="number" min="0" placeholder="до" value="${esc(q.maxPrice)}"></div>
     <h3>Продавец</h3><select name="seller"><option value="">Все продавцы</option></select>
     <h3>Сортировка</h3><select name="sort">${[['', 'Новинки'], ['price_asc', 'Сначала дешёвые'], ['price_desc', 'Сначала дорогие']].map(([v, t]) => `<option value="${v}" ${q.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
-    <p><button class="btn" style="width:100%">Применить</button></p><a href="#/">Сбросить всё</a></form>
+    <p style="margin:16px 0 10px"><button class="btn" style="width:100%">Применить</button></p><a href="#/">Сбросить всё</a></form>
     <h3>Категории</h3><div class="tree"><a href="${link(q, { category: '', page: '' })}" class="${q.category ? '' : 'active'}">Все товары</a>${treeHtml(state.categories, q)}</div>`;
   $('#ff').onsubmit = e => {
     e.preventDefault(); const f = new FormData(e.target);
